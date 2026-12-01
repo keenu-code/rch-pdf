@@ -1,12 +1,16 @@
 //! The folder wizard. Create a PDF ▸ Assemble a brief bundle… (and the Home card) opens it on its
 //! options; dropping a folder on the window with nothing else to do opens it on a first page that
-//! offers everything PdfCraft does with a folder: assemble a brief bundle, export each email to
+//! offers everything RCH PDF does with a folder: assemble a brief bundle, export each email to
 //! PDF, or combine the folder's PDFs. A bundle is assembled on its own thread with its own
 //! session ([`pdfcraft_engine::BundleOptions`]); the last page says what it did, duplicates and
 //! everything kept aside included. Nothing in a folder is ever removed: everything is evidence.
 
 // The web build has no folders: the wizard shows there but assembles nothing.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_variables))]
+
+use craft::theme::variant::Variant;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _, clicked};
 
 use crate::PdfCraftApp;
 
@@ -27,9 +31,6 @@ type Status = std::sync::Arc<std::sync::Mutex<(usize, usize, Option<Result<pdfcr
 #[derive(Debug)]
 pub(crate) struct BundleWizard {
     pub step: Step,
-    /// The page the window last measured itself for: it re-measures only when the page changes,
-    /// so it stays centred (re-measuring every frame centres it on no height at all).
-    measured: Option<Step>,
     pub source: Option<std::path::PathBuf>,
     /// Emails and PDFs found in `source` (for the first page).
     pub found: (usize, usize),
@@ -54,7 +55,6 @@ impl BundleWizard {
     fn new(source: Option<std::path::PathBuf>, step: Step) -> Self {
         let mut w = Self {
             step,
-            measured: None,
             source: None,
             found: (0, 0),
             title: String::new(),
@@ -160,20 +160,18 @@ impl PdfCraftApp {
         let status: Status = std::sync::Arc::new(std::sync::Mutex::new((0, paths.len(), None)));
         let shared = std::sync::Arc::clone(&status);
         let paper = self.session.paper();
-        let ctx = self.ctx.clone();
+        let wake = self.wake.clone();
         let spawned = std::thread::Builder::new().name("brief-bundle".into()).spawn(move || {
             let set = |done: usize, total: usize, result: Option<Result<pdfcraft_engine::BundleReport, String>>| {
                 if let Ok(mut s) = shared.lock() {
                     *s = (done, total, result);
                 }
-                if let Some(ctx) = &ctx {
-                    ctx.request_repaint();
-                }
+                wake.wake();
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut session = pdfcraft_engine::Session::new();
                 session.set_paper(paper);
-                let mut write = |path: &std::path::Path, bytes: &[u8]| crate::editing::write_atomically(&path.to_string_lossy(), bytes);
+                let mut write = |path: &std::path::Path, bytes: &[u8]| craft::atomic::atomic_write(path, bytes);
                 session.assemble_bundle(&paths, &options, &out, &mut write, &mut |d, t| set(d, t, None)).map_err(|e| e.to_string())
             }))
             .unwrap_or_else(|_| Err("the bundle stopped unexpectedly; nothing was removed from the folder".into()));
@@ -196,10 +194,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
     poll(app);
     let Some(w) = app.bundle_wizard.as_mut() else { return };
     let step = w.step.clone();
-    let remeasure = w.measured.as_ref() != Some(&step);
-    w.measured = Some(step.clone());
     let mut close = false;
-    let response = crate::widgets::show_modal_sized(ctx, "brief_bundle_wizard", remeasure, |ui| {
+    let response = egui::Modal::new(egui::Id::unique("brief_bundle_wizard")).show(ctx, |ui| {
         ui.set_width(520.0);
         match step {
             Step::Choose => choose_page(app, ui, &mut close),
@@ -215,13 +211,17 @@ pub(crate) fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).font(crate::theme::semibold(17.0)));
+    ui.label(egui::RichText::new(text).size(17.0).strong());
     ui.add_space(6.0);
 }
 
 fn muted(ui: &mut egui::Ui, text: &str) {
-    let t = crate::theme::Tokens::get(ui.ctx());
-    ui.label(egui::RichText::new(text).color(t.text_muted));
+    ui.label(egui::RichText::new(text).color(ui.visuals().weak_text_color()));
+}
+
+/// A wizard button, primary or not; true when clicked.
+fn button(ui: &mut egui::Ui, text: &str, primary: bool) -> bool {
+    clicked(&Button::new(text.to_string()).variant(if primary { Variant::PRIMARY } else { Variant::SECONDARY }).show(ui))
 }
 
 /// The first page after a folder drop: every folder feature, one click each.
@@ -276,7 +276,7 @@ fn choose_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
     let combine =
         choice(ui, tl!("Combine the PDFs in this folder"), tl!("Open Combine files with every PDF here, sorted by name, ready to join."), pdfs > 0);
     ui.add_space(4.0);
-    if crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
+    if button(ui, tl!("Cancel"), false) {
         *close = true;
     }
     let Some(source) = app.bundle_wizard.as_ref().and_then(|w| w.source.clone()) else { return };
@@ -298,7 +298,10 @@ fn choose_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
     } else if combine {
         *close = true;
         #[cfg(not(target_arch = "wasm32"))]
-        app.add_folder_to_combine(&source, false);
+        {
+            let ctx = ui.ctx().clone();
+            app.add_folder_to_combine(&ctx, &source, false);
+        }
     }
 }
 
@@ -329,7 +332,7 @@ fn options_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
             ui.end_row();
             ui.label(tl!("Dates"));
             ui.vertical(|ui| {
-                ui.add(crate::widgets::checkbox(&mut w.use_dates, tl!("Only emails sent between (optional)")));
+                ui.checkbox(&mut w.use_dates, tl!("Only emails sent between (optional)"));
                 if w.use_dates {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut w.from).hint_text("2026-01-01").desired_width(110.0));
@@ -341,12 +344,12 @@ fn options_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
             });
             ui.end_row();
             ui.label(tl!("Index"));
-            ui.add(crate::widgets::checkbox(&mut w.index, tl!("Correspondence index at the front")));
+            ui.checkbox(&mut w.index, tl!("Correspondence index at the front"));
             ui.end_row();
             ui.label(tl!("Numbering"));
             ui.vertical(|ui| {
-                crate::widgets::radio_value(ui, &mut w.numbering, 1, tl!("Page numbers"));
-                crate::widgets::radio_value(ui, &mut w.numbering, 2, tl!("Bates numbers"));
+                ui.radio_value(&mut w.numbering, 1, tl!("Page numbers"));
+                ui.radio_value(&mut w.numbering, 2, tl!("Bates numbers"));
                 if w.numbering == 2 {
                     ui.horizontal(|ui| {
                         ui.label(tl!("Prefix"));
@@ -355,7 +358,7 @@ fn options_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
                         ui.add(egui::TextEdit::singleline(&mut w.start).desired_width(70.0));
                     });
                 }
-                crate::widgets::radio_value(ui, &mut w.numbering, 0, tl!("None"));
+                ui.radio_value(&mut w.numbering, 0, tl!("None"));
             });
             ui.end_row();
             ui.label(tl!("Save to"));
@@ -372,25 +375,25 @@ fn options_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
+            if button(ui, tl!("Cancel"), false) {
                 *close = true;
             }
-            assemble = crate::widgets::pill_button(ui, tl!("Assemble bundle"), true).clicked();
+            assemble = button(ui, tl!("Assemble bundle"), true);
         });
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if pick_source {
-            let dialog = rfd::AsyncFileDialog::new().set_title(tl!("Choose the folder of emails (.eml, .msg)"));
-            app.ask_one(crate::pickers::Ask::Folder(dialog), None, |app: &mut PdfCraftApp, dir: std::path::PathBuf| {
+            let request = craft::host::PickRequest::folder("bundle-source").title(tl!("Choose the folder of emails (.eml, .msg)").to_string());
+            app.pick_first(request, None, |app, _, dir| {
                 if let Some(w) = app.bundle_wizard.as_mut() {
                     w.set_source(dir);
                 }
             });
         }
         if pick_out {
-            let dialog = rfd::AsyncFileDialog::new().set_title(tl!("Choose where the bundle goes"));
-            app.ask_one(crate::pickers::Ask::Folder(dialog), None, |app: &mut PdfCraftApp, dir: std::path::PathBuf| {
+            let request = craft::host::PickRequest::folder("bundle-out").title(tl!("Choose where the bundle goes").to_string());
+            app.pick_first(request, None, |app, _, dir| {
                 if let Some(w) = app.bundle_wizard.as_mut() {
                     w.out = Some(dir);
                 }
@@ -486,13 +489,13 @@ fn done_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if crate::widgets::pill_button(ui, tl!("Close"), false).clicked() {
+                    if button(ui, tl!("Close"), false) {
                         *close = true;
                     }
-                    if crate::widgets::pill_button(ui, tl!("Show in Finder"), false).clicked() {
+                    if button(ui, tl!("Show in Finder"), false) {
                         reveal = bundle.clone();
                     }
-                    if crate::widgets::pill_button(ui, tl!("Open bundle"), true).clicked() {
+                    if button(ui, tl!("Open bundle"), true) {
                         open = bundle.clone();
                     }
                 });
@@ -501,15 +504,13 @@ fn done_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
                 heading(ui, tl!("The bundle wasn't made"));
                 ui.colored_label(ui.visuals().error_fg_color, error.clone().unwrap_or_default());
                 muted(ui, tl!("Nothing in the folder was changed."));
-                if crate::widgets::pill_button(ui, tl!("Close"), false).clicked() {
+                if button(ui, tl!("Close"), false) {
                     *close = true;
                 }
             }
         }
-        if let Some(path) = reveal
-            && let Err(e) = crate::menus::reveal(&path)
-        {
-            app.notify(e);
+        if let Some(path) = reveal {
+            crate::menus::tab_context::reveal_on_jobs(app, path);
         }
         if let Some(path) = open {
             *close = true;
@@ -519,7 +520,7 @@ fn done_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = app;
-        if crate::widgets::pill_button(ui, tl!("Close"), false).clicked() {
+        if button(ui, tl!("Close"), false) {
             *close = true;
         }
     }
@@ -542,10 +543,7 @@ fn poll(app: &mut PdfCraftApp) {
             w.status = None;
             w.step = Step::Done;
         }
-        None => {
-            if let Some(ctx) = &app.ctx {
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
-            }
-        }
+        // Still running: the worker wakes the window as each message is done.
+        None => {}
     }
 }

@@ -1,13 +1,15 @@
 //! Create a PDF ▸ Export emails to PDF…: pick a folder of email messages (`.eml`, Outlook `.msg`;
-//! subfolders included), then a folder for the PDFs. Each message becomes a PDF and each
-//! attachment its own file, named by when the message was sent ([`pdfcraft_engine::EmailExport`]).
-//! The export runs on its own thread with its own session, so a large folder doesn't hold up the
-//! window; progress and a summary show as notifications.
+//! subfolders included), then a folder for the PDFs. Each message gets a folder of its own, named
+//! by when it was sent, holding the message as `0 Email.pdf` and its attachments numbered after it
+//! ([`pdfcraft_engine::EmailExport`]). The export runs on its own thread with its own session, so
+//! a large folder doesn't hold up the window; its progress shows on a card, its summary as a notice.
 
 use crate::PdfCraftApp;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::notices::{self, ProgressKey, ProgressNotice};
 
-/// (messages done, messages in all, the summary once finished).
-pub(crate) type EmailExportStatus = std::sync::Arc<std::sync::Mutex<(usize, usize, Option<String>)>>;
+/// (messages done, messages in all, the summary once finished, the count the progress card shows).
+pub(crate) type EmailExportStatus = std::sync::Arc<std::sync::Mutex<(usize, usize, Option<String>, usize)>>;
 
 /// How many file names a summary lists before saying how many more.
 #[cfg(not(target_arch = "wasm32"))]
@@ -24,10 +26,10 @@ impl PdfCraftApp {
                 self.notify_tr("Emails are already being exported");
                 return;
             }
-            let pick_source = rfd::AsyncFileDialog::new().set_title(tl!("Choose the folder of emails (.eml, .msg) to export"));
-            self.ask_one(crate::pickers::Ask::Folder(pick_source), None, |app: &mut Self, source: std::path::PathBuf| {
-                let pick_out = rfd::AsyncFileDialog::new().set_title(tl!("Choose a folder for the PDFs"));
-                app.ask_one(crate::pickers::Ask::Folder(pick_out), None, move |app: &mut Self, out: std::path::PathBuf| {
+            let pick_source = craft::host::PickRequest::folder("email-export-source").title(tl!("Choose the folder of emails (.eml, .msg) to export").to_string());
+            self.pick_first(pick_source, None, |app, _, source| {
+                let pick_out = craft::host::PickRequest::folder("email-export-out").title(tl!("Choose a folder for the PDFs").to_string());
+                app.pick_first(pick_out, None, move |app, _, out| {
                     app.start_email_export(&source, out);
                 });
             });
@@ -47,70 +49,71 @@ impl PdfCraftApp {
             return;
         }
         let count = paths.len();
-        let status: EmailExportStatus = std::sync::Arc::new(std::sync::Mutex::new((0, count, None)));
+        let status: EmailExportStatus = std::sync::Arc::new(std::sync::Mutex::new((0, count, None, usize::MAX)));
         let shared = std::sync::Arc::clone(&status);
         let paper = self.session.paper();
-        let ctx = self.ctx.clone();
+        let wake = self.wake.clone();
         let spawned = std::thread::Builder::new().name("email-export".into()).spawn(move || {
-            let set = |value: (usize, usize, Option<String>)| {
+            let set = |done: usize, total: usize, summary: Option<String>| {
                 if let Ok(mut s) = shared.lock() {
-                    *s = value;
+                    (s.0, s.1, s.2) = (done, total, summary);
                 }
+                wake.wake();
             };
             // A panic in a conversion ends the export with a message, never the app.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut session = pdfcraft_engine::Session::new();
                 session.set_paper(paper);
-                let mut write = |path: &std::path::Path, bytes: &[u8]| crate::editing::write_atomically(&path.to_string_lossy(), bytes);
-                let mut progress = |done: usize, total: usize| {
-                    set((done, total, None));
-                    if let Some(ctx) = &ctx {
-                        ctx.request_repaint();
-                    }
-                };
-                session.export_email_files(&paths, &out, &mut write, &mut progress)
+                let mut write = |path: &std::path::Path, bytes: &[u8]| craft::atomic::atomic_write(path, bytes);
+                session.export_email_files(&paths, &out, &mut write, &mut |done, total| set(done, total, None))
             }));
             let summary = match result {
                 Ok(report) => summary(&report, &out),
                 Err(_) => tl!("The email export stopped unexpectedly; the files written so far are in the folder").to_string(),
             };
-            set((0, 0, Some(summary)));
-            if let Some(ctx) = &ctx {
-                ctx.request_repaint();
-            }
+            set(0, 0, Some(summary));
         });
         match spawned {
             Ok(_) => {
                 self.email_export_status = Some(status);
-                self.notify_fmt("Exporting {n} emails…", &[("n", &count.to_string())]);
+                self.poll_email_export();
             }
             Err(e) => self.notify_fmt("Couldn't start the export: {e}", &[("e", &e.to_string())]),
         }
     }
 
-    /// Each frame while an export runs: its progress, then its summary.
+    /// Each pass while an export runs: its progress card, moved when the count changes, then its
+    /// summary.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_email_export(&mut self) {
         let Some(status) = self.email_export_status.clone() else { return };
-        let snapshot = status.lock().ok().map(|s| s.clone());
+        let snapshot = status.lock().ok().map(|mut s| {
+            let changed = s.3 != s.0;
+            s.3 = s.0;
+            (s.0, s.1, s.2.take(), changed)
+        });
         match snapshot {
-            Some((_, _, Some(summary))) => {
+            Some((_, _, Some(summary), _)) => {
                 self.email_export_status = None;
+                notices::end_progress(self, ProgressKey::Emails);
                 self.notify(summary);
             }
-            Some((done, total, None)) if done > 0 => {
-                self.notify(crate::i18n::fmt(tl!("Exporting emails… {d} of {t}"), &[("d", &done.to_string()), ("t", &total.to_string())]));
+            Some((done, total, None, true)) if total > 0 => {
+                let label = crate::i18n::fmt(tl!("{d} of {t} emails"), &[("d", &done.to_string()), ("t", &total.to_string())]);
+                notices::set_progress(self, ProgressKey::Emails, ProgressNotice { label, fraction: done as f32 / total as f32, cancellable: false });
             }
             None => {
                 // A poisoned lock: the worker panicked while holding it.
                 self.email_export_status = None;
+                notices::end_progress(self, ProgressKey::Emails);
                 self.notify_tr("The email export stopped unexpectedly");
             }
             _ => {}
         }
-        if let Some(ctx) = &self.ctx {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        }
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn poll_email_export(&mut self) {}
 }
 
 /// What a finished export says: how many messages and files, where, and what needs a look.
@@ -124,8 +127,8 @@ fn summary(report: &pdfcraft_engine::FolderExport, out: &std::path::Path) -> Str
         shown.join(", ")
     };
     let mut text = crate::i18n::fmt(
-        tl!("Exported {emails} emails as {files} files to {dir}"),
-        &[("emails", &report.emails.to_string()), ("files", &report.written.len().to_string()), ("dir", &out.display().to_string())],
+        tl!("Exported {emails} emails, each in its own folder, to {dir}"),
+        &[("emails", &report.emails.to_string()), ("dir", &out.display().to_string())],
     );
     if !report.originals.is_empty() {
         text.push_str(". ");

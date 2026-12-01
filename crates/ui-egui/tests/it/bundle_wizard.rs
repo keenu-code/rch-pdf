@@ -4,6 +4,8 @@
 use egui_kittest::{Harness, kittest::Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
+use crate::support::AppHarness as _;
+
 fn eml(subject: &str, date: &str) -> String {
     format!("From: Ada <ada@example.com>\r\nTo: b@example.com\r\nSubject: {subject}\r\nDate: {date}\r\n\r\nHello.\r\n")
 }
@@ -17,9 +19,10 @@ fn shot(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
 }
 
 fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1300.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1300.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         setup(&mut app);
         app
     });
@@ -30,7 +33,7 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 #[test]
 fn the_menu_opens_the_bundle_options() {
     let mut h = harness(|_| {});
-    assert!(h.state_mut().execute("create.bundle"));
+    assert!(h.execute("create.bundle"));
     h.run_steps(2);
     h.get_by_label("Assemble bundle");
     h.get_by_label("Correspondence index at the front");

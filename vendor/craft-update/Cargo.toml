@@ -1,28 +1,39 @@
 [package]
 name = "craft-update"
-description = "RCH build: vendored from storytold/craft-libs 6e03f65 (crates/update) with the Developer ID team set to L4PHS9ZWK9. Release checking, downloading, installing and self-updating for the Craft App Suite and ArtCraft Launcher"
+description = "RCH build: vendored from storytold/craft-libs c07d46d (crates/update) with the Developer ID team set to L4PHS9ZWK9. Release checking, downloading, installing and self-updating for the Craft App Suite and ArtCraft Launcher"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 repository = "https://github.com/storytold/craft-libs"
+autotests = false
 
+[lib]
+# The lib's test target is the crate's one test executable: its trials and, with `screen-testing`, the
+# screen tests in tests/it.
+harness = false
 
 [features]
+suite = ["screen-testing", "craft-ui/suite"]
+# Opt-in migration of first party Flatpak bundles to the ArtCraft OCI remote.
+oci_migration = []
 default = []
-egui = ["dep:egui", "dep:image"]
-local-mirror = []
-# tests/dialog_screenshots.rs: renders the dialogs to PNG with egui_kittest's wgpu renderer.
-snapshot = ["egui", "egui_kittest/wgpu"]
+ui = ["dep:egui", "dep:image", "dep:craft-ui", "dep:craft-host", "dep:craft-theme"]
+# The dialog stories, the updater's test seams and the integration binary `tests/it`.
+screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
 egui = { version = "0.37", default-features = false, optional = true }
-# Decodes the app icon the startup prompt shows (`App::icon_png`); PNG only.
+craft-ui = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "c07d46d7d62e9fd1ca191501cdd93d9bed3d14ae", optional = true }
+# `Tone` for the dialogs' notices.
+craft-theme = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "c07d46d7d62e9fd1ca191501cdd93d9bed3d14ae", optional = true }
+# `Host::app`: the name the update dialogs show.
+craft-host = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "c07d46d7d62e9fd1ca191501cdd93d9bed3d14ae", features = ["ui"], optional = true }
+# Decodes the app icon the update dialogs show (`App::icon_png`); PNG only.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
-getrandom = "0.3"
 tempfile = "3"
 sha2 = "0.10"
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
@@ -30,10 +41,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 semver = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
+craft-ui = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "c07d46d7d62e9fd1ca191501cdd93d9bed3d14ae", features = ["suite"] }
 flate2 = "1"
-egui_kittest = "0.37"
-# egui's own Hack and Ubuntu Light for the screenshots (egui is built without default fonts).
-epaint_default_fonts = "0.37"
 
 [target.'cfg(unix)'.dependencies]
 flate2 = "1"
