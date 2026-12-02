@@ -12,8 +12,8 @@ use craft::update::updater::{Action, Status};
 
 use crate::PdfCraftApp;
 
-/// Where every PdfCraft release is listed.
-pub const RELEASES_PAGE: &str = "https://github.com/storytold/pdfcraft/releases";
+/// Where every RCH PDF release is listed (RCH build: the updater's own repository, never PdfCraft's).
+pub const RELEASES_PAGE: &str = "https://github.com/keenu-code/rch-pdf/releases";
 
 impl PdfCraftApp {
     /// Whether the app asks for a newer release on its first frame (off until the desktop app turns it on).
@@ -129,5 +129,15 @@ impl PdfCraftApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Download in the update dialog opens the releases of the repository the updater reads, so
+    /// it can't send RCH PDF users to PdfCraft's downloads.
+    #[test]
+    fn download_opens_the_updaters_own_releases() {
+        assert_eq!(super::RELEASES_PAGE, crate::UPDATE_APP.releases_url());
     }
 }

@@ -23,7 +23,8 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 fn home_and_title_bar_have_no_community_card_or_discord_button() {
     let h = harness(|_| {});
     assert!(h.query_by_label_contains("Welcome to RCH PDF").is_some(), "the home screen is showing");
-    assert!(h.query_by_label_contains("Assemble a brief bundle").is_some(), "with the brief bundle card");
+    // The card is a group named by its title, so the title is found on the group and its text.
+    assert!(h.query_all_by_label_contains("Assemble a brief bundle").next().is_some(), "with the brief bundle card");
     assert!(h.query_by_label_contains("ArtCraft").is_none());
     assert!(h.query_by_label_contains("Discord").is_none());
 }
