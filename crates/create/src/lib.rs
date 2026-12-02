@@ -13,7 +13,7 @@ mod upright_image;
 use craft_image_codecs::jp2_probe::JP2_SIGNATURE;
 use craft_image_codecs::jp2_probe::{is_jpx, probe_jpx};
 use craft_image_codecs::jpeg_probe::probe_jpeg;
-pub use email::{EmailFacts, IndexEntry, bundle_index, email_with_facts, email_with_saved_names, from_email, from_html};
+pub use email::{EmailFacts, IndexEntry, bundle_index, email_with_facts, email_with_saved_names, from_email, from_html, local_offset_at, sent_text};
 pub use extract::{ExtractedImage, ImageExport, extract_images, image_file, image_file_within};
 pub use msg::{is_msg, msg_to_eml};
 pub use upright_image::jpeg_exif_orientation;

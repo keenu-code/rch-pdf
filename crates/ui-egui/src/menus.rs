@@ -16,7 +16,6 @@ use pdfcraft_engine::commands::{self, Shortcut};
 use crate::{PdfCraftApp, RightPanel};
 
 pub(super) mod tab_context;
-#[cfg(not(target_arch = "wasm32"))]
 
 /// The app's name in the menus the layouts write (About, Hide, Quit).
 pub(crate) const APP_NAME: &str = "RCH PDF";

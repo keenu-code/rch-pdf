@@ -1,5 +1,5 @@
-//! `email_export`: folders of email messages to PDFs, with each attachment its own file and
-//! every name starting with the sent time.
+//! `email_export`: folders of email messages to PDFs, a folder per message named by its sent
+//! time, subject and sender, holding the message and each attachment as its own file.
 
 use std::path::Path;
 
@@ -50,34 +50,33 @@ fn email_export_writes_dated_pdfs_and_separate_attachments() {
     let failed = made["failed"].as_array().unwrap();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0]["file"], "broken.msg");
-    let mut names: Vec<String> =
-        std::fs::read_dir(dir.path().join("out")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    names.sort();
+    let listing = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let folders = listing(&dir.path().join("out"));
     // The local time zone decides the hour; the order and the shape don't depend on it.
-    assert_eq!(names.len(), 3, "{names:?}");
-    assert!(
-        names[0].ends_with(" First draft - 0 Email.pdf")
-            && names[1].ends_with(" RE Second - 0 Email.pdf")
-            && names[2].ends_with(" RE Second - 1 minutes.pdf"),
-        "{names:?}"
-    );
-    assert!(names.iter().all(|n| n.as_bytes()[4] == b'-' && n.as_bytes()[7] == b'-' && n.as_bytes()[10] == b' '), "{names:?}");
-    let minutes = dir.path().join("out").join(&names[2]);
+    assert_eq!(folders.len(), 2, "{folders:?}");
+    assert!(folders[0].ends_with(" First draft (Ada)") && folders[1].ends_with(" RE Second (Ada)"), "{folders:?}");
+    assert!(folders.iter().all(|n| n.as_bytes()[4] == b'-' && n.as_bytes()[7] == b'-' && n.as_bytes()[10] == b' '), "{folders:?}");
+    assert_eq!(listing(&dir.path().join("out").join(&folders[0])), ["0 Email.pdf"]);
+    assert_eq!(listing(&dir.path().join("out").join(&folders[1])), ["0 Email.pdf", "1 minutes.pdf"]);
+    let minutes = dir.path().join("out").join(&folders[1]).join("1 minutes.pdf");
     let doc = ok(&mut a, "doc_open", json!({ "path": minutes.to_string_lossy() }))["doc"].as_u64().unwrap();
     let text = ok(&mut a, "text_extract", json!({ "doc": doc }))["pages"][0]["text"].as_str().unwrap().to_string();
     assert!(text.contains("Kea minutes"), "{text}");
 
-    // Again into the same folder: nothing is replaced, and the message's files are numbered as a
-    // group, so they still sort together.
+    // Again into the same folder: nothing is replaced; the message gets a folder numbered (2).
     let again = ok(&mut a, "email_export", json!({ "paths": ["mail/b.eml"], "out_dir": "out" }));
     let written: Vec<&str> = again["written"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
-    assert!(written[0].ends_with(" RE Second (2) - 0 Email.pdf") && written[1].ends_with(" RE Second (2) - 1 minutes.pdf"), "{written:?}");
-    // The email's own list names the attachment file as written, numbered group included.
+    assert!(written[0].ends_with(" RE Second (Ada) (2)/0 Email.pdf") && written[1].ends_with(" RE Second (Ada) (2)/1 minutes.pdf"), "{written:?}");
+    // The email's own list names the attachment file it sits beside.
     let doc = ok(&mut a, "doc_open", json!({ "path": written[0] }))["doc"].as_u64().unwrap();
     let text = ok(&mut a, "text_extract", json!({ "doc": doc }))["pages"][0]["text"].as_str().unwrap().to_string();
     let minutes = std::path::Path::new(written[1]).file_name().unwrap().to_string_lossy().into_owned();
     assert!(text.contains("ATTACHMENT:") && text.contains(&format!("saved as \"{minutes}\"")), "{text}");
-    assert_eq!(std::fs::read_dir(dir.path().join("out")).unwrap().count(), 5);
+    assert_eq!(std::fs::read_dir(dir.path().join("out")).unwrap().count(), 3);
 }
 
 #[test]

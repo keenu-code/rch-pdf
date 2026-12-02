@@ -3278,7 +3278,9 @@ fn email_headers_body_pictures_and_attachments_become_a_pdf() {
     // The header block: bold labels, decoded values, the attachments listed with their sizes.
     assert!(c.windows(26).any(|w| w == b"/F2 11.00 Tf (From: ) Tj\n/"), "{}", String::from_utf8_lossy(&c));
     assert!(shows(&c, "Ada Lovelace <ada@example.com.au>"));
-    assert!(shows(&c, "Sent: ") && shows(&c, "Tue, 3 Nov 2026 09:14:22 +1000"));
+    // Sent in this computer's time zone, as Outlook shows it (09:14:22 +1000 is 23:14:22 UTC).
+    let sent = crate::sent_text(1_793_661_262, crate::local_offset_at(1_793_661_262)).unwrap();
+    assert!(shows(&c, "Sent: ") && shows(&c, &sent), "{sent}");
     assert!(shows(&c, "To: ") && shows(&c, "Grace Hopper <grace@example.com.au>, bob@example.com.au"));
     assert!(shows(&c, "Cc: ") && shows(&c, "Tom <tom@example.com.au>"));
     assert!(shows(&c, "Subject: ") && shows(&c, "RE: Quarterly figures – résumé"));
@@ -4235,14 +4237,15 @@ fn outlook_message_edge_cases() {
     let eml = msg_to_eml("deep.msg", &msg_bytes(&deep)).unwrap();
     assert!(String::from_utf8_lossy(&eml).contains("=_pdfcraft_msg_7"));
     assert!(!String::from_utf8_lossy(&eml).contains("=_pdfcraft_msg_8"));
-    // The Date the message travelled with keeps its time zone.
-    let travelled = MsgSpec {
-        sent: Some(1_793_661_240),
-        transport_headers: Some("Received: by x\r\nDate: Tue, 3 Nov 2026 09:14:00\r\n +1000\r\nSubject: s\r\n".into()),
-        ..Default::default()
-    };
+    // Without a submit time, the Date the message travelled with (unfolded) is its sent time.
+    let headers = "Received: by x\r\nDate: Tue, 3 Nov 2026 09:14:00\r\n +1000\r\nSubject: s\r\n";
+    let travelled = MsgSpec { transport_headers: Some(headers.into()), ..Default::default() };
     let eml = msg_to_eml("t.msg", &msg_bytes(&travelled)).unwrap();
     assert!(String::from_utf8_lossy(&eml).contains("Date: Tue, 3 Nov 2026 09:14:00 +1000\r\n"), "{}", String::from_utf8_lossy(&eml));
+    // With one, the submit time wins: it is what Outlook shows as Sent (here a minute later).
+    let both = MsgSpec { sent: Some(1_793_661_300), transport_headers: Some(headers.into()), ..Default::default() };
+    let eml = msg_to_eml("t.msg", &msg_bytes(&both)).unwrap();
+    assert!(String::from_utf8_lossy(&eml).contains("Date: Mon, 2 Nov 2026 23:15:00 +0000\r\n"), "{}", String::from_utf8_lossy(&eml));
     // An HTML body in a Windows code page is decoded from it.
     let latin = MsgSpec { html: Some(b"<p>caf\xE9</p>".to_vec()), cpid: Some(1252), ..Default::default() };
     let eml = msg_to_eml("l.msg", &msg_bytes(&latin)).unwrap();
@@ -4284,4 +4287,34 @@ fn attachments_are_listed_at_the_end_of_the_message() {
     // A message without attachments gets no list.
     let plain = reopen(&from_email("p.eml", b"From: a@example.com\r\nSubject: s\r\n\r\nHi.\r\n", LETTER, 10.0).unwrap());
     assert!(!shows(&content_bytes(&plain, &pages(&plain)[0]), "ATTACHMENT: "));
+}
+
+/// The sent time is written as Outlook writes it, with the zone it is in: 12-hour with AM/PM,
+/// summer time an hour on, midnight as 12 AM, west of UTC the day before.
+#[test]
+fn the_sent_time_reads_like_outlook_with_its_zone() {
+    // 2023-08-23 04:14:22 UTC.
+    let t = 1_692_764_062;
+    assert_eq!(crate::sent_text(t, 36_000).as_deref(), Some("Wednesday, 23 August 2023 2:14 PM (UTC+10:00)"));
+    assert_eq!(crate::sent_text(t, 39_600).as_deref(), Some("Wednesday, 23 August 2023 3:14 PM (UTC+11:00)"));
+    assert_eq!(crate::sent_text(t, -18_000).as_deref(), Some("Tuesday, 22 August 2023 11:14 PM (UTC-05:00)"));
+    assert_eq!(crate::sent_text(1_692_712_800, 36_000).as_deref(), Some("Wednesday, 23 August 2023 12:00 AM (UTC+10:00)"));
+    assert_eq!(crate::sent_text(t, 100_000), None, "no such zone");
+    assert_eq!(crate::sent_text(i64::MAX, 0), None, "an instant chrono can't hold");
+}
+
+/// An Outlook message saved without its internet headers (internal mail, Sent Items) carries its
+/// sent time in UTC. Its PDF shows that time in this computer's zone, the time Outlook shows,
+/// not the UTC wall clock (which 1.0.0 printed: ten hours early in Brisbane).
+#[test]
+fn an_outlook_message_shows_the_sent_time_outlook_shows() {
+    let t = 1_692_764_062;
+    let m = MsgSpec { subject: Some("Site meeting".into()), sent: Some(t), text: Some("See you there.".into()), ..Default::default() };
+    let doc = reopen(&from_email("site.msg", &msg_bytes(&m), LETTER, 10.0).unwrap());
+    let c = content_bytes(&doc, &pages(&doc)[0]);
+    let local = crate::sent_text(t, crate::local_offset_at(t)).unwrap();
+    assert!(shows(&c, "Sent: ") && shows(&c, &local), "{local}: {}", String::from_utf8_lossy(&c));
+    if crate::local_offset_at(t) != 0 {
+        assert!(!shows(&c, "+0000") && !shows(&c, "04:14"), "not the UTC wall clock: {}", String::from_utf8_lossy(&c));
+    }
 }

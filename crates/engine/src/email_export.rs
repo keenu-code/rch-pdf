@@ -1,10 +1,10 @@
-//! Export emails as PDFs with their attachments as separate files. Every file of a message starts
-//! with the date and time it was sent and its subject, then a part number: the message is part 0
-//! and its attachments follow in the order it lists them (`2026-11-03 0914 RE Quarterly figures -
-//! 0 Email.pdf`, `… - 1 logs.pdf`). So a folder sorted by name is in the order the messages were
-//! sent, with each message's attachments right after it, in Finder and in plain byte order alike.
-//! (Without the part number an attachment sorts before its message: a space sorts before the dot
-//! of `.pdf`.) For gathering correspondence into a brief.
+//! Export emails as PDFs with their attachments as separate files, one folder per message. The
+//! folder is named by when the message was sent, its subject and who sent it
+//! (`2023-08-23 1414 RE Quarterly figures (Ada Lovelace)`), so a folder of exports sorted by name
+//! is in the order the messages were sent. Inside, the message is `0 Email.pdf` and its
+//! attachments follow, numbered in the order it lists them (`1 logs.pdf`, `2 photo.pdf`). Names
+//! are kept short ([`MAX_FOLDER`], [`MAX_ATTACHMENT`]) so the whole path stays inside the 260
+//! characters Windows allows even a few folders deep. For gathering correspondence into a brief.
 //!
 //! An attachment PdfCraft can make a PDF of becomes one: a PDF stays as it is; a picture, text,
 //! HTML file or attached email is converted; a Word, Excel or PowerPoint file is converted with
@@ -18,26 +18,30 @@ use pdfcraft_create::{EmailFacts, SourceKind};
 
 use crate::{EditError, Session};
 
-/// The most bytes (UTF-8) a subject or an attachment's name may take in a file name: macOS and
-/// Linux allow 255 bytes a name, and the date, part number and extension need the rest.
-const MAX_SUBJECT: usize = 100;
-const MAX_ATTACHMENT: usize = 80;
+/// The most bytes (UTF-8) a message's folder name may take: the date and time (16), the subject,
+/// and the sender (`(Ada Lovelace)`, at most [`MAX_SENDER`] plus 3). Windows counts the whole path
+/// against 260 characters, and a UTF-8 byte is never fewer than one of those.
+pub const MAX_FOLDER: usize = 90;
+/// The most bytes the sender's name takes in a folder name.
+const MAX_SENDER: usize = 24;
+/// The most bytes an attachment's name (before its extension) takes in its file name.
+pub const MAX_ATTACHMENT: usize = 40;
 
-/// What exporting one message writes: its files, each named `<stem> - <part>`.
+/// What exporting one message writes: a folder of files.
 #[derive(Debug, Clone)]
 pub struct EmailExport {
-    /// `YYYY-MM-DD HHMM Subject` ([`dated_stem`]); a folder export numbers it, `Subject (2)`, when
-    /// another message already used it.
-    pub stem: String,
+    /// The folder's name, `YYYY-MM-DD HHMM Subject (Sender)` ([`folder_name`]); a folder export
+    /// numbers it, `… (2)`, when another message (or an earlier export) has it.
+    pub folder: String,
     pub files: Vec<ExportFile>,
 }
 
 /// One file an email export writes.
 #[derive(Debug, Clone)]
 pub struct ExportFile {
-    /// The end of the file name after `<stem> - `: `0 Email.pdf`, `1 logs.pdf`… (the numbers are
+    /// The file's name in the message's folder: `0 Email.pdf`, `1 logs.pdf`… (the numbers are
     /// zero-padded to one width, so ten or more attachments still sort in order).
-    pub part: String,
+    pub name: String,
     pub bytes: Arc<Vec<u8>>,
     /// How the file came about: the email itself, an attachment made into a PDF, or an
     /// attachment written as it was (with why, when a conversion failed).
@@ -52,33 +56,29 @@ pub enum ExportKind {
 }
 
 impl Session {
-    /// The files exporting the email `bytes` (a `.eml` or an Outlook `.msg`, file `name`)
-    /// writes: the email as a PDF on the session's paper, then each attachment, in the order the
-    /// message lists them. Times are local to this computer ([`dated_stem`]).
+    /// The folder and files exporting the email `bytes` (a `.eml` or an Outlook `.msg`, file
+    /// `name`) writes: the email as a PDF on the session's paper, then each attachment, in the
+    /// order the message lists them. Times are local to this computer ([`folder_name`]). The
+    /// attachments are converted first and the email's PDF drawn last, so the list at its end
+    /// names the files as written.
     pub fn export_email(&self, name: &str, bytes: &[u8]) -> Result<EmailExport, EditError> {
-        self.export_email_as(name, bytes, &mut |stem| stem.to_string())
-    }
-
-    /// [`Self::export_email`] with the stem the files get chosen by `choose` (given the dated
-    /// stem; a folder export numbers it when it is taken). The attachments are converted first
-    /// and the email's PDF drawn last, so the list at its end names the files as written.
-    pub fn export_email_as(&self, name: &str, bytes: &[u8], choose: &mut dyn FnMut(&str) -> String) -> Result<EmailExport, EditError> {
         let (_, facts) = pdfcraft_create::email_with_facts(name, bytes, self.paper(), 10.0)?;
-        let EmailFacts { sent, subject, attachments, .. } = facts;
-        let stem = choose(&dated_stem(sent.map(|s| (s, local_offset_at(s))), subject.as_deref().or_else(|| file_stem(name))));
+        let EmailFacts { sent, subject, from, attachments, .. } = facts;
+        let folder =
+            folder_name(sent.map(|s| (s, local_offset_at(s))), subject.as_deref().or_else(|| file_stem(name)), sender_name(&from).as_deref());
         let width = attachments.len().to_string().len();
         let mut parts = Vec::with_capacity(attachments.len());
         for (i, (attachment, data)) in attachments.into_iter().enumerate() {
             let (bytes, kind, ext) = self.attachment_output(&attachment, data);
             let label = clean_name(file_stem(&attachment).unwrap_or("attachment"), MAX_ATTACHMENT);
             let label = if label.is_empty() { "attachment".to_string() } else { label };
-            parts.push(ExportFile { part: format!("{:0width$} {label}.{ext}", i + 1), bytes, kind });
+            parts.push(ExportFile { name: format!("{:0width$} {label}.{ext}", i + 1), bytes, kind });
         }
-        let saved: Vec<String> = parts.iter().map(|p| format!("{stem} - {}", p.part)).collect();
+        let saved: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
         let (doc, _) = pdfcraft_create::email_with_saved_names(name, bytes, self.paper(), 10.0, &saved)?;
-        let mut files = vec![ExportFile { part: format!("{:0width$} Email.pdf", 0), bytes: self.write_new(&doc)?, kind: ExportKind::Email }];
+        let mut files = vec![ExportFile { name: format!("{:0width$} Email.pdf", 0), bytes: self.write_new(&doc)?, kind: ExportKind::Email }];
         files.extend(parts);
-        Ok(EmailExport { stem, files })
+        Ok(EmailExport { folder, files })
     }
 
     /// An attachment as the export writes it: its bytes, how, and the file extension.
@@ -113,30 +113,33 @@ fn word_fallback(_session: &Session, _name: &str, _data: &[u8]) -> Option<Arc<Ve
     None
 }
 
-/// This computer's offset from UTC, in seconds, at the instant `secs` (so a summer message is
-/// named in summer time).
-pub(crate) fn local_offset_at(secs: i64) -> i64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use chrono::TimeZone;
-        chrono::Local.timestamp_opt(secs, 0).earliest().map_or(0, |t| i64::from(chrono::Offset::fix(t.offset()).local_minus_utc()))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = secs;
-        0
-    }
-}
+/// This computer's offset from UTC at an instant ([`pdfcraft_create::local_offset_at`]).
+pub(crate) use pdfcraft_create::local_offset_at;
 
-/// `YYYY-MM-DD HHMM <subject>` for a message sent at `sent` (Unix seconds, with the offset to
-/// apply), `undated <subject>` without a time; the subject cleaned for a file name and cut to
-/// [`MAX_SUBJECT`] characters, `(no subject)` when there is none.
-pub fn dated_stem(sent: Option<(i64, i64)>, subject: Option<&str>) -> String {
-    let subject = subject.map(|s| clean_name(s, MAX_SUBJECT)).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no subject)".into());
+/// `YYYY-MM-DD HHMM <subject> (<sender>)` for a message sent at `sent` (Unix seconds, with the
+/// offset to apply), `undated …` without a time; the subject and sender cleaned for a file name,
+/// `(no subject)` when there is none, the sender left out when unknown. The subject is cut so the
+/// whole name fits in [`MAX_FOLDER`] bytes.
+pub fn folder_name(sent: Option<(i64, i64)>, subject: Option<&str>, sender: Option<&str>) -> String {
     let when = sent
         .and_then(|(secs, offset)| chrono::DateTime::from_timestamp(secs.checked_add(offset)?, 0))
         .map_or_else(|| "undated".to_string(), |t| t.format("%Y-%m-%d %H%M").to_string());
-    format!("{when} {subject}")
+    let sender = sender.map(|s| clean_name(s, MAX_SENDER)).filter(|s| !s.is_empty()).map(|s| format!(" ({s})")).unwrap_or_default();
+    let room = MAX_FOLDER.saturating_sub(when.len() + 1 + sender.len());
+    let subject = subject.map(|s| clean_name(s, room)).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no subject)".into());
+    format!("{when} {subject}{sender}")
+}
+
+/// Who sent a message, for its folder name, from the From line the PDF shows (`Ada Lovelace
+/// <ada@example.com>`, or an address alone): the first sender's name, else their address.
+fn sender_name(from: &str) -> Option<String> {
+    let first = match from.split_once('<') {
+        Some((name, rest)) => {
+            Some(name.trim().trim_matches('"').trim()).filter(|n| !n.is_empty()).unwrap_or_else(|| rest.split('>').next().unwrap_or(""))
+        }
+        None => from.split(',').next().unwrap_or(""),
+    };
+    Some(first.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// `s` made safe as part of a file name: the characters no file system takes (`/ \ : * ? " < > |`)
@@ -202,10 +205,10 @@ pub fn email_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 impl Session {
-    /// Export each of `paths` into `out_dir` ([`Session::export_email`]), writing every file with
-    /// `write` (the caller's atomic write) under a name no file in `out_dir` has yet, and calling
-    /// `progress(done, total)` after each message. A message or a file that fails is listed and
-    /// the rest go on.
+    /// Export each of `paths` into `out_dir` ([`Session::export_email`]): a new folder per
+    /// message, named so no file or folder in `out_dir` has it yet, with every file written by
+    /// `write` (the caller's atomic write), calling `progress(done, total)` after each message.
+    /// A message or a file that fails is listed and the rest go on.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_email_files(
         &self,
@@ -216,49 +219,34 @@ impl Session {
     ) -> FolderExport {
         let mut report = FolderExport::default();
         // The names already in the folder, lower-cased (macOS and Windows compare names without
-        // regard to case), and every name written since.
+        // regard to case), and every folder made since.
         let mut taken: std::collections::HashSet<String> =
             std::fs::read_dir(out_dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
         for (i, path) in paths.iter().enumerate() {
             let shown = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
             let export = match std::fs::metadata(path) {
                 Ok(meta) if meta.len() > MAX_EMAIL_BYTES => Err(format!("larger than {} MB", MAX_EMAIL_BYTES >> 20)),
-                Ok(_) => std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
-                    // One stem for all of this message's files, numbered as a whole when another
-                    // message (or an earlier export) used it, so its files stay together.
-                    let taken = &taken;
-                    let mut choose = |stem: &str| {
-                        (1..10_000)
-                            .map(|n| if n == 1 { stem.to_string() } else { format!("{stem} ({n})") })
-                            .find(|s| {
-                                let prefix = format!("{s} - ").to_lowercase();
-                                !taken.iter().any(|t| t.starts_with(&prefix))
-                            })
-                            .unwrap_or_else(|| stem.to_string())
-                    };
-                    self.export_email_as(&shown, &bytes, &mut choose).map_err(|e| e.to_string())
-                }),
+                Ok(_) => {
+                    std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| self.export_email(&shown, &bytes).map_err(|e| e.to_string()))
+                }
                 Err(e) => Err(e.to_string()),
             };
-            match export {
+            match export.and_then(|export| new_folder(out_dir, &export.folder, &mut taken).map(|dir| (dir, export))) {
                 Err(why) => report.failed.push((shown, why)),
-                Ok(EmailExport { stem, files }) => {
+                Ok((dir, EmailExport { folder, files })) => {
                     report.emails += 1;
                     for file in files {
-                        let name = format!("{stem} - {}", file.part);
-                        let Some(target) = unused_path(out_dir, &name) else {
-                            report.failed.push((name, "no unused file name".into()));
-                            continue;
-                        };
+                        // A new folder, and every name in it numbered: nothing to overwrite.
+                        let target = dir.join(&file.name);
+                        let shown = format!("{folder}/{}", file.name);
                         match write(&target, &file.bytes) {
                             Ok(()) => {
-                                taken.insert(target.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
                                 if let ExportKind::Original { reason: Some(why) } = &file.kind {
-                                    report.originals.push((name, why.clone()));
+                                    report.originals.push((shown, why.clone()));
                                 }
                                 report.written.push(target);
                             }
-                            Err(e) => report.failed.push((name, e.to_string())),
+                            Err(e) => report.failed.push((shown, e.to_string())),
                         }
                     }
                 }
@@ -267,6 +255,36 @@ impl Session {
         }
         report
     }
+}
+
+/// Makes the folder `out_dir/name`, or `name (2)`… when the name is taken (in `taken`, lower-cased,
+/// or on disk), and adds it to `taken`. Fails if no number up to 10 000 is free or the folder
+/// can't be made.
+#[cfg(not(target_arch = "wasm32"))]
+fn new_folder(out_dir: &std::path::Path, name: &str, taken: &mut std::collections::HashSet<String>) -> Result<std::path::PathBuf, String> {
+    // Names come from `clean_name`, but check, never assume: the folder must sit in `out_dir`.
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err(format!("{name:?} is not a folder name"));
+    }
+    for n in 1..10_000 {
+        let candidate = if n == 1 { name.to_string() } else { format!("{name} ({n})") };
+        if taken.contains(&candidate.to_lowercase()) {
+            continue;
+        }
+        let dir = out_dir.join(&candidate);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                taken.insert(candidate.to_lowercase());
+                return Ok(dir);
+            }
+            // Made since the folder was read (another export, a sync client): the next number.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                taken.insert(candidate.to_lowercase());
+            }
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err("no unused folder name".into())
 }
 
 /// `dir/name`, or `dir/name (2)`… when a file has it; `None` if `name` would leave `dir` or
@@ -368,21 +386,91 @@ mod tests {
     }
 
     #[test]
-    fn names_start_with_the_local_sent_time_and_are_safe() {
+    fn folder_names_start_with_the_local_sent_time_and_are_short_and_safe() {
         // 2026-11-02 23:14 UTC is 09:14 on the 3rd in Brisbane (UTC+10).
-        assert_eq!(dated_stem(Some((1_793_661_240, 36_000)), Some("RE: Quarterly figures")), "2026-11-03 0914 RE Quarterly figures");
-        assert_eq!(dated_stem(None, Some("Minutes")), "undated Minutes");
-        assert_eq!(dated_stem(Some((0, 0)), None), "1970-01-01 0000 (no subject)");
-        assert_eq!(dated_stem(None, Some("../../etc/passwd")), "undated etc passwd");
-        assert_eq!(dated_stem(None, Some("a\r\nb\0c")), "undated a b c");
-        assert_eq!(dated_stem(None, Some(" ... ")), "undated (no subject)");
-        let long = "x".repeat(300);
-        assert_eq!(dated_stem(None, Some(&long)).len(), "undated ".len() + MAX_SUBJECT);
-        // Bytes, not characters: a Japanese subject stays well inside a 255-byte file name.
-        let japanese = "議事録".repeat(100);
-        let stem = dated_stem(None, Some(&japanese));
-        assert!(stem.len() <= "undated ".len() + MAX_SUBJECT && stem.ends_with('録'), "{stem}");
-        assert_eq!(dated_stem(Some((i64::MAX, 1)), Some("s")), "undated s", "an instant chrono can't hold");
+        assert_eq!(
+            folder_name(Some((1_793_661_240, 36_000)), Some("RE: Quarterly figures"), Some("Ada Lovelace")),
+            "2026-11-03 0914 RE Quarterly figures (Ada Lovelace)"
+        );
+        assert_eq!(folder_name(None, Some("Minutes"), None), "undated Minutes");
+        assert_eq!(folder_name(Some((0, 0)), None, None), "1970-01-01 0000 (no subject)");
+        assert_eq!(folder_name(None, Some("../../etc/passwd"), Some("a/b")), "undated etc passwd (a b)");
+        assert_eq!(folder_name(None, Some("a\r\nb\0c"), None), "undated a b c");
+        assert_eq!(folder_name(None, Some(" ... "), Some(" ")), "undated (no subject)");
+        assert_eq!(folder_name(Some((i64::MAX, 1)), Some("s"), None), "undated s", "an instant chrono can't hold");
+        // A long subject is cut, the sender kept, the whole name inside the limit.
+        let long = folder_name(Some((1_793_661_240, 36_000)), Some(&"x".repeat(300)), Some(&"Bartholomew ".repeat(10)));
+        assert!(long.len() <= MAX_FOLDER && long.starts_with("2026-11-03 0914 xxxx") && long.ends_with(')'), "{long}");
+        // Bytes, not characters: a Japanese subject stays inside it too.
+        let japanese = folder_name(None, Some(&"議事録".repeat(100)), Some("山田太郎"));
+        let subject = japanese.strip_prefix("undated ").and_then(|s| s.strip_suffix(" (山田太郎)")).unwrap_or_default();
+        assert!(japanese.len() <= MAX_FOLDER && subject.len() > 30 && "議事録".repeat(100).starts_with(subject), "{japanese}");
+        // The sender is the first From's name, else its address.
+        assert_eq!(sender_name("Ada Lovelace <ada@example.com>").as_deref(), Some("Ada Lovelace"));
+        assert_eq!(sender_name("Smith, John <j@example.com>, b@example.com").as_deref(), Some("Smith, John"));
+        assert_eq!(sender_name("<ada@example.com>").as_deref(), Some("ada@example.com"));
+        assert_eq!(sender_name("ada@example.com, b@example.com").as_deref(), Some("ada@example.com"));
+        assert_eq!(sender_name(" "), None);
+    }
+
+    /// Two messages that would get the same folder (the same message saved twice), beside an
+    /// earlier export's folder of that name in another case: each gets its own folder, numbered,
+    /// and the earlier one is left as it was.
+    #[test]
+    fn messages_with_the_same_name_get_their_own_folders_and_nothing_is_overwritten() {
+        let src = temp_dir("same-src");
+        let out = temp_dir("same-out");
+        let sent = 1_790_000_000i64;
+        let same = eml("Same", Some(sent), &[("a.txt", b"one".as_slice())]);
+        std::fs::write(src.join("1.eml"), &same).unwrap();
+        std::fs::write(src.join("2.eml"), &same).unwrap();
+        let name = folder_name(Some((sent, local_offset_at(sent))), Some("Same"), Some("a@example.com"));
+        let earlier = out.join(name.to_uppercase());
+        std::fs::create_dir(&earlier).unwrap();
+        std::fs::write(earlier.join("0 Email.pdf"), b"mine").unwrap();
+        let mut write = |p: &std::path::Path, b: &[u8]| std::fs::write(p, b);
+        let report = Session::new().export_email_files(&email_files(&src), &out, &mut write, &mut |_, _| {});
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.emails, 2);
+        let mut folders: Vec<String> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        folders.sort();
+        assert_eq!(folders.len(), 3, "{folders:?}");
+        for numbered in [format!("{name} (2)"), format!("{name} (3)")] {
+            let mut inside: Vec<String> =
+                std::fs::read_dir(out.join(&numbered)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            inside.sort();
+            assert_eq!(inside, ["0 Email.pdf", "1 a.pdf"], "{numbered}");
+        }
+        assert_eq!(std::fs::read(earlier.join("0 Email.pdf")).unwrap(), b"mine");
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A message with a very long subject, sender and attachment names: its folder and files stay
+    /// short enough for a Windows path a few folders deep.
+    #[test]
+    fn long_names_stay_inside_windows_path_limits() {
+        let src = temp_dir("long-src");
+        let out = temp_dir("long-out");
+        let subject = "RE: FW: Quarterly figures and the site inspection follow-up ".repeat(4);
+        let attachment = format!("{}.txt", "Inspection report with photographs and appendices ".repeat(4).trim());
+        let mut message = eml(&subject, Some(1_790_000_000), &[(attachment.as_str(), b"notes".as_slice())]);
+        let from = format!("From: \"{}\" <someone@example.com>", "Bartholomew Featherstonehaugh-Smythe ".repeat(3).trim());
+        message = String::from_utf8(message).unwrap().replacen("From: a@example.com", &from, 1).into_bytes();
+        std::fs::write(src.join("long.eml"), &message).unwrap();
+        let mut write = |p: &std::path::Path, b: &[u8]| std::fs::write(p, b);
+        let report = Session::new().export_email_files(&email_files(&src), &out, &mut write, &mut |_, _| {});
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.written.len(), 2);
+        for path in &report.written {
+            let inside = path.strip_prefix(&out).unwrap().to_string_lossy().into_owned();
+            let (folder, file) = inside.split_once('/').unwrap();
+            assert!(folder.len() <= MAX_FOLDER && folder.contains("RE FW Quarterly figures") && folder.ends_with(')'), "{folder}");
+            assert!(file.len() <= "1 ".len() + MAX_ATTACHMENT + ".pdf".len(), "{file}");
+            assert!(inside.len() <= 140, "{} bytes: {inside}", inside.len());
+        }
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// A minimal Outlook message: subject, sent time, plain text, attachments.
@@ -440,16 +528,18 @@ mod tests {
     }
 
     /// K2/K3: a folder of 200 messages (half Outlook, in subfolders, some undated, some with an
-    /// email attached) exports to exactly one file per message and per attachment, and the
-    /// names sort in sending order with each message's attachments after it.
+    /// email attached) exports to exactly one folder per message, holding the message as
+    /// `0 Email.pdf` and its attachments numbered after it in order; the folders sort in sending
+    /// order.
     #[test]
-    fn a_folder_of_emails_exports_every_message_and_attachment_in_order() {
+    fn a_folder_of_emails_exports_every_message_into_its_own_folder_in_order() {
         let src = temp_dir("src");
         let out = temp_dir("out");
         std::fs::create_dir_all(src.join("sub/deeper")).unwrap();
         let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF";
         let inner = eml("Inner", Some(1_700_000_000), &[]);
         let mut expected = 0usize;
+        let mut attachments_of = std::collections::HashMap::new();
         let base = 1_790_000_000i64;
         for i in 0..200usize {
             let sent = (i % 67 != 5).then(|| base - i64::try_from(i).unwrap() * 3_600);
@@ -463,6 +553,7 @@ mod tests {
                 });
             }
             expected += 1 + atts.len();
+            attachments_of.insert(i, atts.len());
             let (dir, name, bytes) = match i % 3 {
                 0 => (src.clone(), format!("m{i}.eml"), eml(&format!("Subject {i}"), sent, &atts)),
                 1 => (src.join("sub"), format!("m{i}.MSG"), msg(&format!("Subject {i}"), sent, &atts)),
@@ -487,42 +578,45 @@ mod tests {
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         assert_eq!(report.emails, 200);
         assert_eq!(report.written.len(), expected, "one file per message and per attachment");
-        assert!(report.written.iter().all(|p| p.parent() == Some(out.as_path())));
+        assert!(
+            report.written.iter().all(|p| p.parent().and_then(std::path::Path::parent) == Some(out.as_path())),
+            "every file in a folder of its own"
+        );
         assert_eq!(std::fs::read(out.join("keep.pdf")).unwrap(), b"mine");
-        let names: Vec<String> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(names.len(), expected + 1);
-        // Name order (plain byte order; Finder's agrees for these names) is sending order: each
-        // message's files together, part 0 (the message) first, then its attachments in order,
-        // and the dated messages oldest first (a higher index was sent earlier).
-        let mut sorted = names.clone();
-        sorted.retain(|n| n != "keep.pdf");
-        sorted.sort();
-        let parsed: Vec<(bool, usize, usize)> = sorted
-            .iter()
-            .map(|n| {
-                let after = n.split("Subject ").nth(1).unwrap();
-                let (index, rest) = after.split_once(" - ").unwrap();
-                let part = rest.split(' ').next().unwrap();
-                (n.starts_with("undated"), index.parse().unwrap(), part.parse().unwrap())
-            })
+        let mut folders: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        let mut seen = std::collections::HashSet::new();
-        for (k, &(undated, index, part)) in parsed.iter().enumerate() {
-            if part == 0 {
-                assert!(seen.insert(index), "message {index} appears in two groups");
-            } else {
-                assert_eq!((parsed[k - 1].1, parsed[k - 1].2), (index, part - 1), "{}", sorted[k]);
+        assert_eq!(folders.len(), 200, "one folder per message");
+        // Name order (plain byte order; Finder's agrees for these names) is sending order: the
+        // dated messages oldest first (a higher index was sent earlier), the undated after them.
+        folders.sort();
+        let index = |folder: &str| -> usize { folder.split("Subject ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap() };
+        let dated: Vec<usize> = folders.iter().filter(|f| !f.starts_with("undated ")).map(|f| index(f)).collect();
+        assert!(dated.windows(2).all(|w| w[0] > w[1]), "{dated:?}");
+        assert_eq!(folders.iter().filter(|f| f.starts_with("undated ")).count(), 3);
+        assert!(folders.iter().skip(dated.len()).all(|f| f.starts_with("undated ")), "undated last");
+        // Each folder: the message first, then its attachments in the order it lists them.
+        for folder in &folders {
+            assert!(folder.len() <= MAX_FOLDER, "{folder}");
+            let mut inside: Vec<String> =
+                std::fs::read_dir(out.join(folder)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            inside.sort();
+            let i = index(folder);
+            assert_eq!(inside.len(), 1 + attachments_of[&i], "{folder}: {inside:?}");
+            assert_eq!(inside[0], "0 Email.pdf", "{folder}");
+            for (k, name) in inside.iter().enumerate().skip(1) {
+                let label = ["notes.pdf", "logs.pdf", "data.xyz", "forwarded.pdf"][k - 1];
+                assert_eq!(name, &format!("{k} {label}"), "{folder}");
             }
-            if part == 0 && k > 0 && !undated && !parsed[k - 1].0 {
-                assert!(index < parsed[k - 1].1, "{} after {}", sorted[k], sorted[k - 1]);
-            }
+            // The .eml fixtures are from a@example.com; the .msg ones name no sender.
+            assert_eq!(folder.ends_with(" (a@example.com)"), i % 3 == 0, "{folder}");
         }
-        assert_eq!(seen.len(), 200);
-        assert_eq!(names.iter().filter(|n| n.starts_with("undated ")).count(), 3 + (5..200).step_by(67).map(|i| i % 5).sum::<usize>());
-        // Every converted attachment is a PDF; the unknown one is its original bytes.
-        assert!(names.iter().any(|n| n.ends_with(" notes.pdf")) && names.iter().any(|n| n.ends_with(" forwarded.pdf")));
-        let raw = names.iter().find(|n| n.ends_with(" data.xyz")).unwrap();
-        assert_eq!(std::fs::read(out.join(raw)).unwrap(), b"\x00\x01binary");
+        // The unknown attachment is its original bytes.
+        let raw = report.written.iter().find(|p| p.ends_with("3 data.xyz")).unwrap();
+        assert_eq!(std::fs::read(raw).unwrap(), b"\x00\x01binary");
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&out);
     }

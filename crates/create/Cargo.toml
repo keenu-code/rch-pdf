@@ -34,6 +34,10 @@ cfb = "0.16"
 # Already in the graph (pdfcraft-engine): the sent time of an Outlook message as an RFC 2822 date.
 chrono = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The sent time shows in this computer's time zone (`local_offset_at`): `clock` for `chrono::Local`.
+chrono = { workspace = true, features = ["clock"] }
+
 [target.'cfg(unix)'.dependencies]
 # Already in the graph (pdfcraft-platform, ui-egui); stops a timed-out LibreOffice's whole process
 # group, soffice.bin included, without unsafe code.

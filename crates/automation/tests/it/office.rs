@@ -305,7 +305,7 @@ fn email_export_converts_office_attachments() {
     assert_eq!(made["originals"], json!([]), "{made}");
     let written: Vec<&str> = made["written"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
     assert_eq!(written.len(), 3);
-    for (suffix, word) in [(" - 1 letter.pdf", "Quokka"), (" - 2 budget.pdf", "Narwhal")] {
+    for (suffix, word) in [("/1 letter.pdf", "Quokka"), ("/2 budget.pdf", "Narwhal")] {
         let path = written.iter().find(|p| p.ends_with(suffix)).unwrap();
         let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
         assert!(page_text(&mut a, doc).concat().contains(word), "{path}");

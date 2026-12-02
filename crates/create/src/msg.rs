@@ -2,8 +2,8 @@
 //! bytes, so a `.msg` goes through the same pipeline as a `.eml` ([`crate::from_email`]).
 //!
 //! What is read: the subject, the sender, the recipients (To and Cc; Bcc is left out, as a
-//! printed email leaves it out), the sent time (submit time, else delivery time, else last
-//! modified), the HTML body (decoded from its code page) and the plain-text body, and every
+//! printed email leaves it out), the sent time (submit time, which Outlook shows as Sent, else
+//! the Date it travelled with, else delivery time, else last modified), the HTML body (decoded from its code page) and the plain-text body, and every
 //! attachment with its name, type and Content-ID. An attached Outlook message is converted the
 //! same way and attached as a `message/rfc822` part. The RTF body is not read: when a message
 //! has no HTML body its plain-text body stands in, with the same words.
@@ -163,7 +163,8 @@ impl Reader<'_, '_> {
         let (to, cc) = self.recipients(dir, codepage);
         let to = if to.is_empty() { self.string(dir, DISPLAY_TO, codepage).map(|d| vec![(d, None)]).unwrap_or_default() } else { to };
         let cc = if cc.is_empty() { self.string(dir, DISPLAY_CC, codepage).map(|d| vec![(d, None)]).unwrap_or_default() } else { cc };
-        let sent = [SUBMIT_TIME, DELIVERY_TIME, MODIFIED_TIME].into_iter().find_map(prop).and_then(filetime_to_unix);
+        let submitted = prop(SUBMIT_TIME).and_then(filetime_to_unix);
+        let arrived = [DELIVERY_TIME, MODIFIED_TIME].into_iter().find_map(prop).and_then(filetime_to_unix);
         let message_id =
             self.string(dir, MESSAGE_ID, codepage).map(|id| clean(&id).replace(' ', "")).filter(|id| id.starts_with('<') && id.ends_with('>'));
 
@@ -193,9 +194,11 @@ impl Reader<'_, '_> {
         if let Some(subject) = &subject {
             head.push_str(&format!("Subject: {}\r\n", encode_word(&clean(subject))));
         }
-        // The Date the message travelled with keeps the sender's time zone; the MAPI time is UTC.
+        // Outlook's Sent is the submit time: first, so the PDF says what Outlook says. Then the
+        // Date the message travelled with, then when it arrived or last changed. (The PDF shows
+        // the time in this computer's zone whichever zone the Date is written in.)
         let travelled = self.string(dir, TRANSPORT_HEADERS, codepage).as_deref().and_then(header_date);
-        if let Some(date) = travelled.or_else(|| sent.and_then(rfc2822)) {
+        if let Some(date) = submitted.and_then(rfc2822).or(travelled).or_else(|| arrived.and_then(rfc2822)) {
             head.push_str(&format!("Date: {date}\r\n"));
         }
         if let Some(id) = message_id {

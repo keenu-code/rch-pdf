@@ -10,7 +10,8 @@
 
 use craft::theme::variant::Variant;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Props as _, Show as _, clicked};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 
 use crate::PdfCraftApp;
 
@@ -270,7 +271,9 @@ fn choose_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
     let export = choice(
         ui,
         tl!("Export each email to PDF"),
-        tl!("A PDF per email and a file per attachment, named by date and time, in a new folder beside this one."),
+        tl!(
+            "A folder per email, named by date, time, subject and sender, holding the email and its attachments numbered 0, 1, 2…, in a new folder beside this one."
+        ),
         emails > 0,
     );
     let combine =
@@ -332,7 +335,7 @@ fn options_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
             ui.end_row();
             ui.label(tl!("Dates"));
             ui.vertical(|ui| {
-                ui.checkbox(&mut w.use_dates, tl!("Only emails sent between (optional)"));
+                Checkbox::new(Bind::bound(&mut w.use_dates)).label(tl!("Only emails sent between (optional)")).show(ui);
                 if w.use_dates {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut w.from).hint_text("2026-01-01").desired_width(110.0));
@@ -344,12 +347,15 @@ fn options_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
             });
             ui.end_row();
             ui.label(tl!("Index"));
-            ui.checkbox(&mut w.index, tl!("Correspondence index at the front"));
+            Checkbox::new(Bind::bound(&mut w.index)).label(tl!("Correspondence index at the front")).show(ui);
             ui.end_row();
             ui.label(tl!("Numbering"));
             ui.vertical(|ui| {
-                ui.radio_value(&mut w.numbering, 1, tl!("Page numbers"));
-                ui.radio_value(&mut w.numbering, 2, tl!("Bates numbers"));
+                RadioGroup::new(tl!("Numbering").to_string(), Bind::bound(&mut w.numbering)).show(ui, |ui, _| {
+                    Radio::new(1u8).label(tl!("Page numbers").to_string()).show(ui);
+                    Radio::new(2u8).label(tl!("Bates numbers").to_string()).show(ui);
+                    Radio::new(0u8).label(tl!("None").to_string()).show(ui);
+                });
                 if w.numbering == 2 {
                     ui.horizontal(|ui| {
                         ui.label(tl!("Prefix"));
@@ -358,7 +364,6 @@ fn options_page(app: &mut PdfCraftApp, ui: &mut egui::Ui, close: &mut bool) {
                         ui.add(egui::TextEdit::singleline(&mut w.start).desired_width(70.0));
                     });
                 }
-                ui.radio_value(&mut w.numbering, 0, tl!("None"));
             });
             ui.end_row();
             ui.label(tl!("Save to"));

@@ -128,6 +128,30 @@ pub fn from_email(name: &str, bytes: &[u8], page: (f64, f64), font_size: f64) ->
     email_with_facts(name, bytes, page, font_size).map(|(doc, _)| doc)
 }
 
+/// This computer's offset from UTC, in seconds, at the instant `secs` (Unix seconds), so a
+/// summer message shows summer time; 0 in the browser, which has no time zone database here.
+pub fn local_offset_at(secs: i64) -> i64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use chrono::TimeZone;
+        chrono::Local.timestamp_opt(secs, 0).earliest().map_or(0, |t| i64::from(chrono::Offset::fix(t.offset()).local_minus_utc()))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = secs;
+        0
+    }
+}
+
+/// When a message was sent (Unix seconds) as its PDF shows it, at `offset` seconds from UTC, the
+/// way Outlook writes it, with the zone said: `Wednesday, 23 August 2023 2:14 PM (UTC+10:00)`.
+/// `None` for an instant or offset chrono can't hold.
+pub fn sent_text(secs: i64, offset: i64) -> Option<String> {
+    let zone = chrono::FixedOffset::east_opt(i32::try_from(offset).ok()?)?;
+    let t = chrono::DateTime::from_timestamp(secs, 0)?.with_timezone(&zone);
+    Some(format!("{} (UTC{zone})", t.format("%A, %-d %B %Y %-I:%M %p")))
+}
+
 /// What an email export needs besides the PDF: when the message was sent (Unix seconds, from
 /// its `Date`), its subject, and the files the PDF embeds as attachments, in order. Pictures
 /// the body draws are not among them, exactly as the PDF leaves them out.
@@ -569,7 +593,10 @@ fn header_blocks(m: &Message, files: &[Attachment], left_out: usize, escaped: &m
         rows.push(("From", from));
     }
     if let Some(date) = m.date() {
-        rows.push(("Sent", date.to_rfc822()));
+        // In this computer's time zone, as Outlook shows it, whatever zone the Date was written in
+        // (an Outlook message without its internet headers carries UTC).
+        let secs = date.to_timestamp();
+        rows.push(("Sent", sent_text(secs, local_offset_at(secs)).unwrap_or_else(|| date.to_rfc822())));
     }
     for (label, list) in [("To", m.to()), ("Cc", m.cc()), ("Bcc", m.bcc())] {
         let value = mailboxes(list);

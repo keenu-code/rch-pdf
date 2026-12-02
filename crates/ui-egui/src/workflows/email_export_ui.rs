@@ -26,7 +26,8 @@ impl PdfCraftApp {
                 self.notify_tr("Emails are already being exported");
                 return;
             }
-            let pick_source = craft::host::PickRequest::folder("email-export-source").title(tl!("Choose the folder of emails (.eml, .msg) to export").to_string());
+            let pick_source =
+                craft::host::PickRequest::folder("email-export-source").title(tl!("Choose the folder of emails (.eml, .msg) to export").to_string());
             self.pick_first(pick_source, None, |app, _, source| {
                 let pick_out = craft::host::PickRequest::folder("email-export-out").title(tl!("Choose a folder for the PDFs").to_string());
                 app.pick_first(pick_out, None, move |app, _, out| {

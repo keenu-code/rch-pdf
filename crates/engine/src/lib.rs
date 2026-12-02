@@ -167,7 +167,7 @@ pub use edit::{BATCH_LABELS, EDIT_LABELS, Edit};
 pub use email_bundle::{BundleOptions, BundleReport, Numbering};
 #[cfg(not(target_arch = "wasm32"))]
 pub use email_export::email_files;
-pub use email_export::{EmailExport, ExportFile, ExportKind, FolderExport, MAX_EMAIL_BYTES, dated_stem};
+pub use email_export::{EmailExport, ExportFile, ExportKind, FolderExport, MAX_ATTACHMENT, MAX_EMAIL_BYTES, MAX_FOLDER, folder_name};
 pub use error::{EditError, SourceProblem};
 pub use fill_sign::{displayed_offset, text_box_at, typed_signature_graphic, typed_signature_shape};
 pub use history::Label;
